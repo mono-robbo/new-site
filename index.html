@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><meta name="robots" content="noindex,nofollow,noarchive"><meta name="referrer" content="no-referrer"><meta name="theme-color" content="#141414"><title>MONO: private preview</title>
+<style>
+*{box-sizing:border-box}html{color-scheme:dark}body{margin:0;background:#141414;color:#f3f0e8;font:18px/1.5 Arial,Helvetica,sans-serif;display:grid;min-height:100vh;min-height:100svh;place-items:center}
+main{max-width:440px;width:100%;padding:32px}b{font-size:28px;line-height:1.2}b span{color:#5555ff}h1{font-size:48px;line-height:1.05;font-weight:500;margin:28px 0 16px}p{margin:0;color:#ccc}
+label{display:block;margin:24px 0 8px}.row{position:relative}input,button{width:100%;font:inherit;padding:16px;border-radius:4px;border:1px solid #6b6b6b}input{background:#fff;color:#141414;padding-right:84px}
+.show{position:absolute;right:4px;top:4px;bottom:4px;width:76px;padding:0;background:none;border:0;color:#3030ff;cursor:pointer}.go{background:#3030ff;color:#fff;border-color:#3030ff;margin-top:12px;cursor:pointer}.go:disabled{opacity:.65;cursor:default}
+:focus-visible{outline:3px solid #9c9cff;outline-offset:2px}.show:focus-visible{outline-offset:-3px;outline-color:#3030ff}#message{min-height:54px;margin-top:16px;color:#ffb8a9}#message.calm{color:#ccc}
+</style></head>
+<body><main><b>MONO<span aria-hidden="true">●</span></b><h1>A private<br>preview.</h1><p>Enter the password to continue.</p>
+<form id="unlock"><label for="password">Password</label><div class="row"><input id="password" type="password" required autofocus autocomplete="current-password" autocapitalize="none" autocorrect="off" spellcheck="false" maxlength="256"><button type="button" class="show" aria-controls="password" aria-pressed="false">Show</button></div><button class="go">Open the site</button></form>
+<p id="message" role="status" aria-live="polite"></p><noscript><p>This page needs JavaScript to open.</p></noscript></main>
+<script>
+(() => {
+  const BASE = '/new-site/', $ = s => document.querySelector(s), form = $('#unlock'), input = $('#password'), go = $('.go'), show = $('.show'), bytes = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+  const say = (t, calm) => { $('#message').textContent = t; $('#message').className = calm ? 'calm' : '' };
+  // the site itself opens at the address that was asked for, or at the front page
+  const open = () => location.pathname.startsWith(BASE) ? location.reload() : location.replace(BASE);
+  const store = (mode, run) => new Promise((ok, no) => { const q = indexedDB.open('mono-preview', 1); q.onupgradeneeded = () => q.result.createObjectStore('keys'); q.onerror = () => no(q.error); q.onsuccess = () => { const t = q.result.transaction('keys', mode), r = run(t.objectStore('keys')); t.oncomplete = () => { q.result.close(); ok(r.result) }; t.onerror = t.onabort = () => no(t.error) } });
+  const worker = async () => { const reg = await navigator.serviceWorker.register(BASE + 'sw.js', {scope: BASE, updateViaCache: 'none'}); const w = reg.active || reg.waiting || reg.installing; if (w.state !== 'activated') await new Promise((ok, no) => { w.addEventListener('statechange', () => w.state === 'activated' ? ok() : w.state === 'redundant' && no(Error('worker'))); setTimeout(ok, 6000) }) };
+  show.addEventListener('click', () => { const on = input.type === 'password'; input.type = on ? 'text' : 'password'; show.textContent = on ? 'Hide' : 'Show'; show.setAttribute('aria-pressed', on); input.focus() });
+  if (!('serviceWorker' in navigator) || !window.indexedDB || !window.crypto || !crypto.subtle) { say('This browser can’t open the preview. Try a normal (not private) window in Safari or Chrome.'); go.disabled = true; return }
+  // already unlocked on this device, but the page was loaded around the worker (a hard refresh): go straight in, once
+  store('readonly', s => s.get('lock')).then(async k => { if (k && k.until > Date.now() && Date.now() - (+sessionStorage.getItem('mono-tried') || 0) > 10000) { sessionStorage.setItem('mono-tried', Date.now()); await worker(); open() } }).catch(() => {});
+  form.addEventListener('submit', async e => {
+    e.preventDefault(); go.disabled = true; say('Opening…', true); let key;
+    try {
+      const lock = await (await fetch(BASE + 'lock.json', {cache: 'no-cache'})).json(), typed = input.value.normalize('NFKC').toLowerCase().replace(/[\s\-]+/g, ' ').trim();
+      const raw = await crypto.subtle.importKey('raw', new TextEncoder().encode(typed), 'PBKDF2', false, ['deriveKey']);
+      const kek = await crypto.subtle.deriveKey({name: 'PBKDF2', salt: bytes(lock.salt), iterations: lock.iterations, hash: 'SHA-256'}, raw, {name: 'AES-GCM', length: 256}, false, ['decrypt']);
+      try { key = await crypto.subtle.decrypt({name: 'AES-GCM', iv: bytes(lock.iv)}, kek, bytes(lock.key)) } catch { say('That password did not match. Please try again.'); go.disabled = false; input.select(); return }
+      const base = await crypto.subtle.importKey('raw', key, 'HKDF', false, ['deriveBits']), part = async info => new Uint8Array(await crypto.subtle.deriveBits({name: 'HKDF', hash: 'SHA-256', salt: new Uint8Array(0), info: new TextEncoder().encode(info)}, base, 256));
+      const keys = {files: await part('files'), index: await part('index'), until: Date.now() + 30 * 864e5};
+      await store('readwrite', s => s.put(keys, 'lock')); await worker(); input.value = ''; open();
+    } catch (err) { say(navigator.onLine === false ? 'You seem to be offline. Please try again.' : 'The preview could not open here. Try a normal (not private) window in Safari or Chrome.'); go.disabled = false }
+  });
+})();
+</script></body></html>
